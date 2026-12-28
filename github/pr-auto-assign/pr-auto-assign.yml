@@ -1,0 +1,136 @@
+name: PR auto-assign
+
+on:
+  # Runs the workflow from the base repo with a write token, so it also works on
+  # PRs from forks. That is safe only because this job never checks out or runs
+  # the PR's code. Do not add a checkout of the PR branch here.
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, labeled, ready_for_review]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+# One run at a time per PR, so quick edits don't post duplicate comments.
+concurrency:
+  group: pr-auto-assign-${{ github.event.pull_request.number }}
+
+jobs:
+  assign:
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.state == 'open' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            // ---- EDIT THIS ----------------------------------------------------
+            // A rule applies when ANY of its criteria match:
+            //   checkbox: a ticked template line containing <!-- route:NAME -->
+            //   paths:    a changed file matches one of these regexes
+            //   labels:   the PR has one of these labels
+            // Then it does any of the following. Replace each '{your-...}' with a GitHub
+            // username, without the @ or braces. Unreplaced ones are skipped.
+            //   reviewers: request a review
+            //   assignees: assign the PR
+            //   mention:   tag them in a comment
+            const RULES = [
+              {
+                checkbox: 'database',
+                paths: [/^migrations\//, /\.sql$/],
+                reviewers: ['{your-db-reviewer}'],
+              },
+              {
+                checkbox: 'security',
+                paths: [/^src\/auth\//],
+                labels: ['security'],
+                reviewers: ['{your-security-reviewer}'],
+                assignees: ['{your-security-lead}'],
+              },
+              {
+                checkbox: 'design',
+                paths: [/\.(css|scss)$/],
+                mention: ['{your-designer}'],
+              },
+            ];
+            // -------------------------------------------------------------------
+
+            const pr = context.payload.pull_request;
+            const repo = context.repo;
+            const COMMENT_MARKER = '<!-- pr-auto-assign -->';
+
+            const ticked = new Set(
+              [...(pr.body ?? '').matchAll(/^[ \t]*[-*] \[x\].*<!-- *route:([\w-]+) *-->/gim)]
+                .map((match) => match[1])
+            );
+            const labels = new Set(pr.labels.map((label) => label.name));
+            const files = (
+              await github.paginate(github.rest.pulls.listFiles, {
+                ...repo, pull_number: pr.number, per_page: 100,
+              })
+            ).flatMap((file) => [file.filename, file.previous_filename ?? []].flat());
+
+            const matched = RULES.filter((rule) =>
+              ticked.has(rule.checkbox) ||
+              (rule.labels ?? []).some((label) => labels.has(label)) ||
+              (rule.paths ?? []).some((regex) => files.some((file) => regex.test(file)))
+            );
+
+            // Unique usernames from the matched rules, minus placeholders and any in `skip`.
+            const collect = (key, skip) => {
+              const seen = new Set(skip.map((login) => login.toLowerCase()));
+              return matched.flatMap((rule) => rule[key] ?? []).filter((login) => {
+                if (!/^[\w-]+$/.test(login)) {
+                  core.warning(`Skipped "${login}": not a GitHub username. Edit RULES.`);
+                  return false;
+                }
+                const id = login.toLowerCase();
+                return !seen.has(id) && seen.add(id);
+              });
+            };
+
+            // Reviewers: skip the author (GitHub rejects that) and anyone already
+            // requested or who has already reviewed, so new pushes don't nag them.
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              ...repo, pull_number: pr.number, per_page: 100,
+            });
+            const reviewers = collect('reviewers', [
+              pr.user.login,
+              ...pr.requested_reviewers.flatMap((user) => user.login ?? []),
+              ...reviews.flatMap((review) => review.user?.login ?? []),
+            ]);
+            // One request each, so one bad username doesn't block the others.
+            for (const login of reviewers) {
+              try {
+                await github.rest.pulls.requestReviewers({
+                  ...repo, pull_number: pr.number, reviewers: [login],
+                });
+              } catch (error) {
+                core.warning(`Could not request a review from ${login}: ${error.message}`);
+              }
+            }
+
+            const assignees = collect('assignees', pr.assignees.map((user) => user.login));
+            if (assignees.length) {
+              await github.rest.issues.addAssignees({
+                ...repo, issue_number: pr.number, assignees,
+              });
+            }
+
+            // Mentions: tag each person at most once per PR.
+            if (matched.some((rule) => rule.mention?.length)) {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                ...repo, issue_number: pr.number, per_page: 100,
+              });
+              const alreadyTagged = comments
+                .filter((c) => c.user?.type === 'Bot' && c.body?.includes(COMMENT_MARKER))
+                .flatMap((c) => [...c.body.matchAll(/@([\w-]+)/g)].map((match) => match[1]));
+              const mention = collect('mention', [pr.user.login, ...alreadyTagged]);
+              if (mention.length) {
+                await github.rest.issues.createComment({
+                  ...repo,
+                  issue_number: pr.number,
+                  body: `${COMMENT_MARKER}\nHeads up: ${mention.map((login) => `@${login}`).join(' ')}`,
+                });
+              }
+            }
