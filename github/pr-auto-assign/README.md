@@ -21,7 +21,8 @@ Rules can also match on changed files or labels, in case nobody ticks the box.
    | `pull_request_template.md` | `.github/pull_request_template.md` |
    | `pr-auto-assign.yml` | `.github/workflows/pr-auto-assign.yml` |
 
-2. Edit `RULES` at the top of the workflow's script. Replace the `your-...` usernames.
+2. Edit `RULES` at the top of the workflow's script. Replace each
+   `{your-...}` placeholder, including the braces, with a GitHub username.
 3. Merge both to your default branch. They take effect on PRs from then on.
 
 To add a checkbox, end its line in the template with `<!-- route:NAME -->` (invisible
@@ -42,10 +43,10 @@ text freely.
 ## Simplest option: CODEOWNERS
 
 Save as `.github/CODEOWNERS`. GitHub requests a review from the owners of any changed
-file. If several patterns match a file, the last one wins.
+file. If several patterns match a file, the last one wins. Replace the `{...}` parts.
 
 ```
-/migrations/  @your-db-reviewer
-/src/auth/    @your-org/security-team
-*.css         @your-designer
+/migrations/  @{your-db-reviewer}
+/src/auth/    @{your-org}/{security-team}
+*.css         @{your-designer}
 ```

@@ -19,8 +19,9 @@ jobs:
   assign:
     if: ${{ !github.event.pull_request.draft && github.event.pull_request.state == 'open' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/github-script@v9
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             // ---- EDIT THIS ----------------------------------------------------
@@ -28,7 +29,8 @@ jobs:
             //   checkbox: a ticked template line containing <!-- route:NAME -->
             //   paths:    a changed file matches one of these regexes
             //   labels:   the PR has one of these labels
-            // Then it does any of (GitHub usernames, without the @):
+            // Then it does any of the following. Replace each '{your-...}' with a GitHub
+            // username, without the @ or braces. Unreplaced ones are skipped.
             //   reviewers: request a review
             //   assignees: assign the PR
             //   mention:   tag them in a comment
@@ -36,19 +38,19 @@ jobs:
               {
                 checkbox: 'database',
                 paths: [/^migrations\//, /\.sql$/],
-                reviewers: ['your-db-reviewer'],
+                reviewers: ['{your-db-reviewer}'],
               },
               {
                 checkbox: 'security',
                 paths: [/^src\/auth\//],
                 labels: ['security'],
-                reviewers: ['your-security-reviewer'],
-                assignees: ['your-security-lead'],
+                reviewers: ['{your-security-reviewer}'],
+                assignees: ['{your-security-lead}'],
               },
               {
                 checkbox: 'design',
                 paths: [/\.(css|scss)$/],
-                mention: ['your-designer'],
+                mention: ['{your-designer}'],
               },
             ];
             // -------------------------------------------------------------------
@@ -58,7 +60,7 @@ jobs:
             const COMMENT_MARKER = '<!-- pr-auto-assign -->';
 
             const ticked = new Set(
-              [...(pr.body ?? '').matchAll(/^\s*[-*] \[x\].*<!--\s*route:([\w-]+)\s*-->/gim)]
+              [...(pr.body ?? '').matchAll(/^[ \t]*[-*] \[x\].*<!-- *route:([\w-]+) *-->/gim)]
                 .map((match) => match[1])
             );
             const labels = new Set(pr.labels.map((label) => label.name));
@@ -74,10 +76,14 @@ jobs:
               (rule.paths ?? []).some((regex) => files.some((file) => regex.test(file)))
             );
 
-            // Unique usernames from the matched rules, minus any in `skip`.
+            // Unique usernames from the matched rules, minus placeholders and any in `skip`.
             const collect = (key, skip) => {
               const seen = new Set(skip.map((login) => login.toLowerCase()));
               return matched.flatMap((rule) => rule[key] ?? []).filter((login) => {
+                if (!/^[\w-]+$/.test(login)) {
+                  core.warning(`Skipped "${login}": not a GitHub username. Edit RULES.`);
+                  return false;
+                }
                 const id = login.toLowerCase();
                 return !seen.has(id) && seen.add(id);
               });
